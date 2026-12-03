@@ -32,7 +32,7 @@ namespace Desklink
             return null;
         }
 
-        public VideoStream(string file, Rectangle b, string quality, int fps, bool dxgi, TcpClient connection)
+        public VideoStream(string file, Rectangle b, string quality, int fps, bool dxgi, string codec, TcpClient connection)
         {
             SourceBounds = b;
             int limit = quality == "sharp" ? 1920 : quality == "light" ? 960 : 1440;
@@ -40,18 +40,36 @@ namespace Desklink
             int w = Math.Max(2, (int)Math.Round(b.Width * scale / 2) * 2);
             int h = Math.Max(2, (int)Math.Round(b.Height * scale / 2) * 2);
             int kbps = quality == "sharp" ? 8500 : quality == "light" ? 2500 : 5000;
-            if (fps == 60) kbps = kbps * 3 / 2;
-            // All arguments come from the primary monitor and the server's fixed presets.
-            string input = dxgi
-                ? "-f lavfi -i ddagrab=output_idx=0:draw_mouse=1:framerate=" + fps + " -vf hwdownload,format=bgra,"
-                : string.Format(CultureInfo.InvariantCulture,"-f gdigrab -framerate {0} -draw_mouse 1 " +
-                  "-offset_x {1} -offset_y {2} -video_size {3}x{4} -i desktop -vf ",fps,b.Left,b.Top,b.Width,b.Height);
-            string args = "-nostdin -hide_banner -loglevel error " + input + string.Format(CultureInfo.InvariantCulture,
-                "scale={0}:{1}:flags=fast_bilinear -an -pix_fmt yuv420p -c:v libx264 " +
-                "-preset ultrafast -tune zerolatency -profile:v baseline -threads 4 -g {2} -bf 0 " +
-                "-b:v {3}k -maxrate {3}k -bufsize {4}k -vsync 0 -flush_packets 1 " +
-                "-flvflags no_duration_filesize -f flv pipe:1",
-                w,h,fps,kbps,kbps/2);
+            if (fps >= 60) kbps = kbps * (fps + 60) / 80;
+            // Keep Intel capture, conversion, resizing and encoding on the same D3D11 adapter.
+            // The other paths also accept desktops and drivers without shared GPU surfaces.
+            string scaleFilter = "scale=" + w + ":" + h + ":flags=fast_bilinear";
+            string input;
+            if (dxgi)
+            {
+                string filter = codec == "qsv"
+                    ? "hwmap=derive_device=qsv,vpp_qsv=w=" + w + ":h=" + h + ":format=nv12"
+                    : "hwdownload,format=bgra," + scaleFilter;
+                input = "-filter_complex ddagrab=output_idx=0:draw_mouse=1:framerate=" + fps + "," + filter;
+            }
+            else
+            {
+                input = string.Format(CultureInfo.InvariantCulture,
+                    "-f gdigrab -framerate {0} -draw_mouse 1 -offset_x {1} -offset_y {2} -video_size {3}x{4} -i desktop -vf ",
+                    fps,b.Left,b.Top,b.Width,b.Height) + scaleFilter;
+            }
+            string encoderArgs;
+            switch (codec)
+            {
+                case "qsv": encoderArgs = "-c:v h264_qsv -preset veryfast -async_depth 1 -look_ahead 0"; break;
+                case "nvenc": encoderArgs = "-pix_fmt nv12 -c:v h264_nvenc -preset p1 -tune ull -zerolatency 1"; break;
+                default: encoderArgs = "-pix_fmt yuv420p -c:v libx264 -preset ultrafast -tune zerolatency -threads 4"; break;
+            }
+            string args = "-nostdin -hide_banner -loglevel error " + input + " -an " + encoderArgs
+                + string.Format(CultureInfo.InvariantCulture,
+                    " -profile:v baseline -g {0} -bf 0 -b:v {1}k -maxrate {1}k -bufsize {2}k " +
+                    "-enc_time_base 1:1000 -vsync 0 -flush_packets 1 -flvflags no_duration_filesize -f flv pipe:1",
+                    Math.Max(1,fps/2),kbps,kbps/2);
             client = connection;
             LastWrite = DateTime.UtcNow;
             var info = new ProcessStartInfo(file,args) {

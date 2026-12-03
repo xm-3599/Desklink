@@ -326,16 +326,19 @@ namespace Desklink
                 if (r.Method == "POST" && r.Path == "/api/video")
                 {
                     string quality = Value(args,"quality");
-                    double rate = Number(args,"fps",5,60);
+                    double rate = Number(args,"fps",5,120);
                     string source = Value(args,"source");
                     bool dxgi = source == "dxgi";
                     if (source != "" && source != "gdi" && !dxgi) throw new Fault(400,"采集参数无效");
+                    string codec = Value(args,"encoder");
+                    if (codec == "") codec = "x264";
+                    if (codec != "x264" && codec != "nvenc" && !(dxgi && codec == "qsv")) throw new Fault(400,"编码参数无效");
                     if (dxgi && !SingleDisplay()) throw new Fault(409,"多显示器使用主屏兼容采集");
                     if ((quality != "light" && quality != "balanced" && quality != "sharp") ||
-                        (rate != 5 && rate != 10 && rate != 15 && rate != 30 && rate != 60)) throw new Fault(400,"视频参数无效");
+                        (rate != 5 && rate != 10 && rate != 15 && rate != 30 && rate != 60 && rate != 90 && rate != 120)) throw new Fault(400,"视频参数无效");
                     if (encoderPath == null) throw new Fault(503,"未找到 FFmpeg");
                     StopVideo();
-                    video = new VideoStream(encoderPath,desktop.Bounds,quality,(int)rate,dxgi,client);
+                    video = new VideoStream(encoderPath,desktop.Bounds,quality,(int)rate,dxgi,codec,client);
                     return new Reply { Video=video };
                 }
                 if (r.Method == "GET" && r.Path.StartsWith("/api/frame/"))

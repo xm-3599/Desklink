@@ -24,9 +24,16 @@ const pref = (key, choices, fallback) => {
   catch { return fallback; }
 };
 let quality = pref("quality",["light","balanced","sharp"],"balanced");
-let rate = pref("fps",["5","10","15","30","60"],"30");
+let rate = pref("fps",["5","10","15","30","60","90","120"],"60");
 let transport = pref("transport",["auto","jpeg"],"auto");
-let playback=0, streamController=null, dxgiFailed=false;
+const videoPaths = [
+  {source:"dxgi",encoder:"qsv",label:"DXGI · Intel QSV"},
+  {source:"dxgi",encoder:"nvenc",label:"DXGI · NVIDIA NVENC"},
+  {source:"dxgi",encoder:"x264",label:"DXGI · 软件编码"},
+  {source:"gdi",encoder:"nvenc",label:"GDI · NVIDIA NVENC"},
+  {source:"gdi",encoder:"x264",label:"GDI · 软件编码"}
+];
+let playback=0, streamController=null, lastVideoPath=null;
 let gesture = pref("gestures",["pad","direct"],"direct");
 function save(key,value) { try { localStorage.setItem("desk-"+key,value); } catch {} }
 let toastClock;
@@ -128,30 +135,39 @@ async function startPlayback() {
   $("meter").textContent="正在测量帧率…";
   if (transport==="auto" && state?.h264 && typeof VideoDecoder==="function") {
     note.textContent="正在连接 H.264 视频…";
-    for (const source of state.dxgi && !dxgiFailed ? ["dxgi","gdi"] : ["gdi"]) {
+    const paths=videoPaths.filter(path=>path.source!=="dxgi" || state.dxgi);
+    if (paths.includes(lastVideoPath)) paths.unshift(paths.splice(paths.indexOf(lastVideoPath),1)[0]);
+    for (const path of paths) {
       const controller=new AbortController(); streamController=controller;
-      let count=0, start=0;
+      let start=0, lastDraw=0;
+      const intervals=[];
       try {
-        await playAvc($("video-screen"),quality,rate,source,controller,(w,h)=>{
+        note.textContent="正在连接 "+path.label+"…";
+        await playAvc($("video-screen"),quality,rate,path,controller,(w,h)=>{
           if (run!==playback) return;
-          if (!frameLive) note.textContent="H.264 视频流已连接 · "+source.toUpperCase()+" 采集";
+          if (!frameLive) {
+            lastVideoPath=path;
+            note.textContent="H.264 视频流已连接 · "+path.label;
+          }
           frameLive=true; $("video-screen").hidden=false; $("screen-state").hidden=true;
           const now=performance.now();
-          if (!start) { start=now; return; }
-          count++;
+          if (!start) { start=lastDraw=now; return; }
+          intervals.push(now-lastDraw); lastDraw=now;
           if (now-start>=1000) {
-            $("meter").textContent=w+" × "+h+" · H.264 · 实际绘制 "+(count*1000/(now-start)).toFixed(1)+" 帧/秒";
-            count=0; start=now;
+            intervals.sort((a,b)=>a-b);
+            const p95=intervals[Math.ceil(intervals.length*0.95)-1];
+            $("meter").textContent=w+" × "+h+" · H.264 · 实际绘制 "+(intervals.length*1000/(now-start)).toFixed(1)+" 帧/秒 · 95% 帧间隔 ≤ "+Math.round(p95)+" ms";
+            intervals.length=0; start=now;
           }
         });
       } catch (e) {
         if (run!==playback) return;
         if (e.status===401) { resetPair("连接已结束，请在电脑上生成新码。"); return; }
         cancelPending(); frameLive=false; $("video-screen").hidden=true;
-        if (source==="dxgi") { dxgiFailed=true; note.textContent="正在切换到 GDI 视频采集…"; }
-        else note.textContent="H.264 暂不可用，已切换 JPEG。点「自动」可重试。";
+        if (lastVideoPath===path) lastVideoPath=null;
       } finally { if (streamController===controller) streamController=null; }
     }
+    note.textContent="H.264 暂不可用，已切换 JPEG。点「自动」可重试。";
   } else {
     note.textContent=transport==="jpeg"?"已选择 JPEG 兼容模式。":!state?.h264?"电脑未找到 FFmpeg，使用 JPEG。":"平板浏览器未提供视频解码接口，使用 JPEG。";
   }
@@ -208,7 +224,7 @@ options("modes",value=>selectMode(value));
 options("gestures",value=>{gesture=value;save("gestures",value);renderControls();});
 options("quality",value=>{quality=value;save("quality",value);renderControls();startPlayback();});
 options("fps",value=>{rate=value;save("fps",value);renderControls();startPlayback();});
-options("transport",value=>{transport=value;dxgiFailed=false;save("transport",value);renderControls();startPlayback();});
+options("transport",value=>{transport=value;lastVideoPath=null;save("transport",value);renderControls();startPlayback();});
 function toggleTools(showTools) { $("drawer").hidden=!showTools; $("tools").classList.toggle("active",showTools); $("tools").setAttribute("aria-expanded",String(showTools)); $("keysheet").hidden=true; }
 $("tools").onclick=()=>toggleTools($("drawer").hidden); $("close-tools").onclick=()=>toggleTools(false);
 $("keyboard").onclick=()=>{ const open=$("keysheet").hidden; toggleTools(false); $("keysheet").hidden=!open; if(open) $("text-input").focus(); };
